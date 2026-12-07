@@ -179,14 +179,33 @@ func (kv *kv) GetStream(ctx context.Context, key string, opts ...OpOption) (GetS
 			resp, err := c.Recv()
 			if err != nil {
 				if !errors.Is(err, io.EOF) {
-					respCh <- RangeStreamResponse{closeErr: ContextError(ctx, err)}
+					sendRangeStream(ctx, respCh, RangeStreamResponse{closeErr: ContextError(ctx, err)})
 				}
 				return
 			}
-			respCh <- RangeStreamResponse{RangeResponse: resp.RangeResponse}
+			if !sendRangeStream(ctx, respCh, RangeStreamResponse{RangeResponse: resp.RangeResponse}) {
+				return
+			}
 		}
 	}()
 	return respCh, nil
+}
+
+// sendRangeStream delivers r to respCh. It prefers delivery when there is room
+// and otherwise gives up once ctx is done, so the sender goroutine cannot block
+// forever on a consumer that stopped reading after cancelling ctx.
+func sendRangeStream(ctx context.Context, respCh chan<- RangeStreamResponse, r RangeStreamResponse) bool {
+	select {
+	case respCh <- r:
+		return true
+	default:
+	}
+	select {
+	case respCh <- r:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 func (kv *kv) Delete(ctx context.Context, key string, opts ...OpOption) (*DeleteResponse, error) {
